@@ -1,0 +1,31 @@
+{
+  "categories": {
+    "T-Shirt": {
+      "process_limits": {
+        "Cut": 1500,
+        "Sew": 1000,
+        "Finish": 800,
+        "Pack": 1200
+      },
+      "labor_required": 10
+    },
+    "Jacket": {
+      "process_limits": {
+        "Cut": 800,
+        "Sew": 400,
+        "Finish": 500,
+        "Pack": 1000
+      },
+      "labor_required": 25
+    },
+    "Pants": {
+      "process_limits": {
+        "Cut": 1200,
+        "Sew": 800,
+        "Finish": 1000,
+        "Pack": 1500
+      },
+      "labor_required": 15
+    }
+  }
+}
