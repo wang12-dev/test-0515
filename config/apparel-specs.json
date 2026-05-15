@@ -1,31 +1,28 @@
 {
   "categories": {
     "T-Shirt": {
-      "process_limits": {
-        "Cut": 1500,
-        "Sew": 1000,
-        "Finish": 800,
-        "Pack": 1200
-      },
-      "labor_required": 10
+      "resource_units_per_piece": {
+        "Cut": 6.67,
+        "Sew": 10.0,
+        "Finish": 12.5,
+        "Pack": 8.33
+      }
     },
     "Jacket": {
-      "process_limits": {
-        "Cut": 800,
-        "Sew": 400,
-        "Finish": 500,
-        "Pack": 1000
-      },
-      "labor_required": 25
+      "resource_units_per_piece": {
+        "Cut": 12.5,
+        "Sew": 25.0,
+        "Finish": 20.0,
+        "Pack": 10.0
+      }
     },
     "Pants": {
-      "process_limits": {
-        "Cut": 1200,
-        "Sew": 800,
-        "Finish": 1000,
-        "Pack": 1500
-      },
-      "labor_required": 15
+      "resource_units_per_piece": {
+        "Cut": 8.33,
+        "Sew": 12.5,
+        "Finish": 10.0,
+        "Pack": 6.67
+      }
     }
   }
 }

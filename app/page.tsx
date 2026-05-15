@@ -1,7 +1,14 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 import apparelSpecs from "@/config/apparel-specs.json";
+import { createClient } from "@supabase/supabase-js";
+
+// 初始化 Supabase 客户端（用于前端直接读取部分配置，如果 api 已处理可忽略）
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+);
 
 type CategoryKey = keyof typeof apparelSpecs.categories;
 
@@ -20,12 +27,16 @@ interface CalendarEntry {
   dept_name: string;
   style_name: string;
   occupied_units: number;
+  production_orders?: {
+    style_name: string;
+  };
 }
 
 export default function CapacityPlanner() {
   const [loading, setLoading] = useState(false);
   const [savedOrders, setSavedOrders] = useState<SavedOrder[]>([]);
   const [calendarData, setCalendarData] = useState<CalendarEntry[]>([]);
+  const [deptSettings, setDeptSettings] = useState<any[]>([]);
 
   const [order, setOrder] = useState({
     styleName: "",
@@ -37,14 +48,18 @@ export default function CapacityPlanner() {
   const fetchData = async () => {
     try {
       const t = Date.now();
-      const [orderRes, calendarRes] = await Promise.all([
+      const [orderRes, calendarRes, { data: dData }] = await Promise.all([
         fetch(`/api/schedule?t=${t}`, { cache: "no-store" }),
         fetch(`/api/calendar?t=${t}`, { cache: "no-store" }),
+        supabase.from("factory_departments").select("*"),
       ]);
+
       const orders = await orderRes.json();
       const calendar = await calendarRes.json();
+
       setSavedOrders(Array.isArray(orders) ? orders : []);
       setCalendarData(Array.isArray(calendar) ? calendar : []);
+      if (dData) setDeptSettings(dData);
     } catch (err) {
       console.error("Fetch error:", err);
     }
@@ -88,14 +103,14 @@ export default function CapacityPlanner() {
             <h1 className="text-3xl font-black tracking-tight italic">
               SMART FACTORY <span className="text-indigo-600">APS</span>
             </h1>
-            <p className="text-slate-500 font-medium">
-              Smart Capacity Distribution Engine
+            <p className="text-slate-500 font-medium text-sm">
+              Resource-Unit Based Balancing Engine
             </p>
           </div>
           <div className="bg-white px-4 py-2 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2">
-            <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></span>
+            <span className="w-2 h-2 bg-indigo-500 rounded-full animate-pulse"></span>
             <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-              Auto-Balancing Active
+              Unit Load Tracking: ON
             </span>
           </div>
         </header>
@@ -145,7 +160,7 @@ export default function CapacityPlanner() {
                   </div>
                   <div>
                     <label className="text-[10px] font-bold text-slate-400 uppercase">
-                      Qty
+                      Qty (Pcs)
                     </label>
                     <input
                       type="number"
@@ -178,7 +193,7 @@ export default function CapacityPlanner() {
                   disabled={loading}
                   className="w-full bg-slate-900 text-white font-bold py-4 rounded-2xl hover:bg-indigo-600 transition-all shadow-xl active:scale-95 disabled:opacity-50 text-xs uppercase tracking-widest"
                 >
-                  {loading ? "Processing..." : "Confirm Schedule"}
+                  {loading ? "Processing..." : "Execute Unit Schedule"}
                 </button>
               </div>
             </div>
@@ -189,7 +204,7 @@ export default function CapacityPlanner() {
             <h2 className="text-[10px] font-black mb-6 text-slate-400 uppercase tracking-widest">
               02. Live Sequence
             </h2>
-            <div className="space-y-4">
+            <div className="space-y-4 max-h-[400px] overflow-y-auto pr-2">
               {savedOrders.map((item) => {
                 const isOverdue =
                   item.due_date &&
@@ -204,10 +219,10 @@ export default function CapacityPlanner() {
                         {item.style_name}
                       </div>
                       <div className="text-[10px] text-slate-400 font-bold uppercase">
-                        {item.category} • {item.total_units} Units
+                        {item.category} • {item.total_units} Pcs
                       </div>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right font-mono">
                       <div className="text-[11px] font-bold text-slate-700">
                         {item.start_date}{" "}
                         <span className="text-indigo-300">→</span>{" "}
@@ -236,16 +251,18 @@ export default function CapacityPlanner() {
         <section className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
           <div className="mb-10">
             <h2 className="text-xl font-black text-slate-900 tracking-tight">
-              4-Week Workload Matrix
+              4-Week Resource Matrix
             </h2>
-            <p className="text-xs text-slate-400 font-medium mt-1">
-              Smart positioning tooltips based on row level
+            <p className="text-xs text-slate-400 font-medium mt-1 uppercase tracking-widest">
+              Numbers represent total{" "}
+              <span className="text-indigo-600">Resource Units</span> (Pieces ×
+              Complexity)
             </p>
           </div>
 
           <div className="overflow-x-auto pb-4">
-            <div className="inline-grid grid-cols-[120px_repeat(28,_minmax(40px,_1fr))] gap-2 px-1">
-              <div className=""></div>
+            <div className="inline-grid grid-cols-[120px_repeat(28,_minmax(45px,_1fr))] gap-2 px-1">
+              <div />
               {Array.from({ length: 28 }).map((_, i) => {
                 const d = new Date();
                 d.setDate(d.getDate() + i);
@@ -265,8 +282,10 @@ export default function CapacityPlanner() {
               })}
 
               {["Cut", "Sew", "Finish", "Pack"].map((dept, rowIndex) => {
-                // 逻辑：前两行向下弹 (down)，后两行向上弹 (up)
                 const isTopHalf = rowIndex < 2;
+                const deptLimit =
+                  deptSettings.find((d) => d.dept_name === dept)
+                    ?.daily_capacity || 1000;
 
                 return (
                   <React.Fragment key={dept}>
@@ -281,74 +300,79 @@ export default function CapacityPlanner() {
                         (c) =>
                           c.dept_name === dept && c.occupy_date === dateStr,
                       );
-                      const totalOccupied = dayEntries.reduce(
+                      const totalOccupiedUnits = dayEntries.reduce(
                         (sum, ent) => sum + ent.occupied_units,
                         0,
                       );
-                      const ratio = totalOccupied / 1000;
+                      const ratio = totalOccupiedUnits / deptLimit;
 
                       let colorClass = "bg-slate-50";
                       if (ratio > 0)
-                        colorClass = "bg-blue-100 hover:bg-blue-200";
-                      if (ratio > 0.4)
-                        colorClass = "bg-yellow-200 hover:bg-yellow-300";
+                        colorClass =
+                          "bg-indigo-50 text-indigo-600 hover:bg-indigo-100";
                       if (ratio > 0.8)
-                        colorClass = "bg-red-500 hover:bg-red-600";
+                        colorClass =
+                          "bg-indigo-500 text-white shadow-md hover:bg-indigo-600";
+                      if (ratio >= 0.98)
+                        colorClass =
+                          "bg-red-500 text-white shadow-md hover:bg-red-600";
 
                       return (
                         <div
                           key={dateStr}
-                          className={`group relative h-14 rounded-xl transition-all duration-300 ${colorClass}`}
+                          className={`group relative h-14 rounded-xl flex items-center justify-center text-[10px] font-black transition-all duration-300 ${colorClass}`}
                         >
-                          {totalOccupied > 0 && (
+                          {totalOccupiedUnits > 0 &&
+                            Math.round(totalOccupiedUnits)}
+
+                          {totalOccupiedUnits > 0 && (
                             <div
                               className={`
                               absolute left-1/2 -translate-x-1/2 hidden group-hover:block z-[100] 
-                              bg-slate-900 text-white p-4 rounded-2xl shadow-2xl min-w-[180px]
-                              animate-in fade-in duration-200
+                              bg-slate-900 text-white p-4 rounded-2xl shadow-2xl min-w-[200px]
+                              animate-in fade-in zoom-in-95 duration-200
                               ${isTopHalf ? "top-full mt-3" : "bottom-full mb-3"}
                             `}
                             >
-                              {/* 动态小箭头 */}
                               <div
-                                className={`
-                                absolute left-1/2 -translate-x-1/2 w-0 h-0 
-                                border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent
-                                ${
-                                  isTopHalf
-                                    ? "bottom-full border-b-[6px] border-b-slate-900"
-                                    : "top-full border-t-[6px] border-t-slate-900"
-                                }
-                              `}
-                              ></div>
+                                className={`absolute left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent ${isTopHalf ? "bottom-full border-b-[6px] border-b-slate-900" : "top-full border-t-[6px] border-t-slate-900"}`}
+                              />
 
-                              <div className="text-[10px] font-black border-b border-white/20 pb-2 mb-2 uppercase tracking-widest text-indigo-300">
-                                {dept} • {dateStr}
+                              <div className="text-[10px] font-black border-b border-white/20 pb-2 mb-2 uppercase tracking-widest text-indigo-400 flex justify-between">
+                                <span>{dept} Detail</span>
+                                <span>{dateStr}</span>
                               </div>
 
-                              <div className="space-y-2 max-h-[100px] overflow-y-auto pr-1">
+                              <div className="space-y-2 max-h-[120px] overflow-y-auto pr-1">
                                 {dayEntries.map((e, idx) => (
                                   <div
                                     key={idx}
-                                    className="flex justify-between text-[10px] font-medium"
+                                    className="flex justify-between items-center text-[10px] font-bold"
                                   >
-                                    <span className="opacity-70 truncate pr-4">
-                                      {e.style_name}
+                                    <span className="opacity-70 truncate pr-4 max-w-[120px]">
+                                      {e.style_name ||
+                                        e.production_orders?.style_name}
                                     </span>
-                                    <span className="font-mono text-white">
-                                      {e.occupied_units}u
+                                    <span className="text-indigo-300 font-mono">
+                                      {e.occupied_units.toFixed(1)}u
                                     </span>
                                   </div>
                                 ))}
                               </div>
 
-                              <div className="mt-3 pt-2 border-t border-white/20 flex justify-between items-center">
-                                <span className="text-[9px] font-black opacity-40 uppercase">
-                                  Total Load
-                                </span>
-                                <span className="text-xs font-black">
+                              <div className="mt-4 pt-2 border-t border-white/20 flex justify-between items-center">
+                                <div className="flex flex-col">
+                                  <span className="text-[8px] font-black opacity-40 uppercase">
+                                    Daily Capacity
+                                  </span>
+                                  <span className="text-[10px] font-black">
+                                    {Math.round(totalOccupiedUnits)} /{" "}
+                                    {deptLimit}
+                                  </span>
+                                </div>
+                                <div className="bg-indigo-500/20 text-indigo-300 px-2 py-1 rounded-lg text-[10px] font-black">
                                   {Math.round(ratio * 100)}%
-                                </span>
+                                </div>
                               </div>
                             </div>
                           )}
