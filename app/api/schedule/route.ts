@@ -1,82 +1,132 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 
-// 初始化 Supabase 客户端
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 /**
- * 辅助工具：增加日期
+ * GET: 获取所有订单列表
+ * 修复 405 Method Not Allowed 错误
  */
-function addDays(date: Date | string, days: number): Date {
-  const d = new Date(date);
-  d.setDate(d.getDate() + days);
-  return d;
+export async function GET() {
+  try {
+    const { data, error } = await supabase
+      .from("production_orders")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    return NextResponse.json(data || []);
+  } catch (err: any) {
+    console.error("Schedule GET Error:", err.message);
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
 }
 
 /**
- * 辅助工具：格式化为 YYYY-MM-DD
+ * POST: 阶梯式排产逻辑
  */
-function formatDate(date: Date): string {
-  const offset = date.getTimezoneOffset();
-  const adjustedDate = new Date(date.getTime() - offset * 60 * 1000);
-  return adjustedDate.toISOString().split("T")[0];
-}
-
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { styleName, category, totalUnits, analysis } = body;
+    const { styleName, category, totalUnits, dueDate } = body;
 
-    // 1. 整理四个部门的技术需求天数
-    const processDays = [
-      { name: "Cut", days: Math.max(analysis.cutDays, 1) },
-      { name: "Sew", days: Math.max(analysis.sewDays, 1) },
-      { name: "Finish", days: Math.max(analysis.finishDays, 1) },
-      { name: "Pack", days: Math.max(analysis.packDays, 1) },
-    ];
+    // 1. 获取部门产能限制 (来自 factory_departments 表)
+    const { data: deptLimits, error: limitError } = await supabase
+      .from("factory_departments")
+      .select("*");
 
-    // 找到耗时最长的工序作为订单的总跨度参考
-    const bottomLine = processDays.reduce((prev, current) =>
-      prev.days > current.days ? prev : current,
-    );
+    if (limitError || !deptLimits)
+      throw new Error("Could not fetch factory limits");
 
-    // 2. 【核心逻辑】寻找全厂的“第一个空档日” (First Free Day)
-    // 我们查询日历表中所有部门的最晚占用日期，确保新订单开始时，所有部门都已准备就绪
-    const { data: lastGlobalEntry, error: fetchError } = await supabase
-      .from("department_daily_schedule")
-      .select("occupy_date")
-      .order("occupy_date", { ascending: false })
-      .limit(1);
+    // 定义工序顺序
+    const steps = ["Cut", "Sew", "Finish", "Pack"];
+    const scheduleResults: any[] = [];
+    let currentSearchStartDate = new Date();
 
-    if (fetchError) throw fetchError;
+    // 2. 核心：阶梯式瀑布排产算法
+    for (const step of steps) {
+      const deptLimit = deptLimits.find((d) => d.dept_name === step);
+      const dailyCapacity = deptLimit?.daily_capacity || 800; // 假设你的上限是 800
 
-    let startDate = new Date();
-    // 如果全厂已有排期，从“全厂最后完工日”的下一天开始
-    if (lastGlobalEntry && lastGlobalEntry.length > 0) {
-      startDate = addDays(lastGlobalEntry[0].occupy_date, 1);
+      let unitsLeftToSchedule = totalUnits;
+      let stepStartDate: string | null = null;
+      let stepEndDate: string | null = null;
+
+      let checkDate = new Date(currentSearchStartDate);
+
+      // 只要还没排完，就一直往后的日期找
+      while (unitsLeftToSchedule > 0) {
+        const dateStr = checkDate.toISOString().split("T")[0];
+
+        // 1. 检查这一天已经被占用了多少
+        const { data: existingEntries } = await supabase
+          .from("department_daily_schedule")
+          .select("occupied_units")
+          .eq("dept_name", step)
+          .eq("occupy_date", dateStr);
+
+        const alreadyUsed =
+          existingEntries?.reduce(
+            (sum, item) => sum + item.occupied_units,
+            0,
+          ) || 0;
+        const availableToday = dailyCapacity - alreadyUsed;
+
+        // 2. 如果今天还有余量
+        if (availableToday > 0) {
+          // 如果需要 1000，今天剩 800，那么今天只排 800
+          const unitsToPutToday = Math.min(unitsLeftToSchedule, availableToday);
+
+          if (!stepStartDate) stepStartDate = dateStr;
+          stepEndDate = dateStr;
+
+          // 关键：每一天都要生成一条独立的记录存入数组
+          scheduleResults.push({
+            dept_name: step,
+            occupy_date: dateStr,
+            occupied_units: unitsToPutToday,
+          });
+
+          // 减去今天已经排掉的量
+          unitsLeftToSchedule -= unitsToPutToday;
+        }
+
+        // 3. 无论今天有没有排满，只要 unitsLeftToSchedule > 0，就要看“明天”
+        if (unitsLeftToSchedule > 0) {
+          checkDate.setDate(checkDate.getDate() + 1);
+        }
+
+        // 安全退出
+        if (
+          checkDate.getTime() >
+          new Date().getTime() + 365 * 24 * 60 * 60 * 1000
+        )
+          break;
+      }
+
+      // 下一道工序的起始搜索日 = 本工序最后一天 + 1
+      if (stepEndDate) {
+        const lastDay = new Date(stepEndDate);
+        currentSearchStartDate = new Date(lastDay);
+        currentSearchStartDate.setDate(currentSearchStartDate.getDate() + 1);
+      }
     }
 
-    // 计算订单的逻辑结束日期（以瓶颈工序为准）
-    const endDate = addDays(startDate, bottomLine.days - 1);
-
-    // 3. 写入订单主表 production_orders
+    // 3. 写入数据库
+    // A. 插入主订单表
     const { data: newOrder, error: orderError } = await supabase
       .from("production_orders")
       .insert([
         {
           style_name: styleName,
-          category: category,
+          category,
           total_units: totalUnits,
-          cut_man_days: analysis.cutDays,
-          sew_man_days: analysis.sewDays,
-          finish_man_days: analysis.finishDays,
-          pack_man_days: analysis.packDays,
-          bottleneck_process: bottomLine.name,
-          start_date: formatDate(startDate),
-          end_date: formatDate(endDate),
-          created_at: new Date().toISOString(),
+          start_date: scheduleResults[0].occupy_date,
+          end_date: scheduleResults[scheduleResults.length - 1].occupy_date,
+          due_date: dueDate || null,
         },
       ])
       .select()
@@ -84,50 +134,21 @@ export async function POST(request: Request) {
 
     if (orderError) throw orderError;
 
-    // 4. 【核心逻辑】全工序“填坑”
-    // 遍历每一个部门，根据它们各自需要的技术天数，在日历上标记占用
-    const scheduleEntries: any[] = [];
+    // B. 插入排期明细表
+    const finalSchedule = scheduleResults.map((s) => ({
+      ...s,
+      order_id: newOrder.id,
+    }));
 
-    processDays.forEach((dept) => {
-      for (let i = 0; i < dept.days; i++) {
-        scheduleEntries.push({
-          order_id: newOrder.id,
-          dept_name: dept.name,
-          occupy_date: formatDate(addDays(startDate, i)),
-        });
-      }
-    });
-
-    // 批量存入占用记录
     const { error: scheduleError } = await supabase
       .from("department_daily_schedule")
-      .insert(scheduleEntries);
+      .insert(finalSchedule);
 
     if (scheduleError) throw scheduleError;
 
-    return NextResponse.json({
-      success: true,
-      order: newOrder,
-      scheduledFrom: formatDate(startDate),
-      scheduledTo: formatDate(endDate),
-    });
+    return NextResponse.json({ success: true, order: newOrder });
   } catch (err: any) {
-    console.error("Schedule Engine Error:", err.message);
-    return NextResponse.json({ error: err.message }, { status: 500 });
-  }
-}
-
-// 获取订单列表，用于同步 UI
-export async function GET() {
-  try {
-    const { data, error } = await supabase
-      .from("production_orders")
-      .select("*")
-      .order("start_date", { ascending: true }); // 按排产日期排序更直观
-
-    if (error) throw error;
-    return NextResponse.json(data || []);
-  } catch (err: any) {
+    console.error("Schedule POST Error:", err.message);
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }

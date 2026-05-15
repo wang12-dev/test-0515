@@ -1,33 +1,30 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import apparelSpecs from "@/config/apparel-specs.json";
 
 type CategoryKey = keyof typeof apparelSpecs.categories;
 
-// 1. 定义类型接口，解决 TypeScript 'never[]' 报错
 interface SavedOrder {
   id: string;
   style_name: string;
   category: string;
   start_date: string;
   end_date: string;
-  cut_man_days: number;
-  sew_man_days: number;
-  finish_man_days: number;
-  pack_man_days: number;
+  due_date: string;
+  total_units: number;
 }
 
 interface CalendarEntry {
   occupy_date: string;
   dept_name: string;
   style_name: string;
+  occupied_units: number;
+  daily_capacity?: number; // 后端返回该部门当天的总产能
 }
 
 export default function CapacityPlanner() {
   const [loading, setLoading] = useState(false);
-
-  // 指定泛型类型 <SavedOrder[]> 和 <CalendarEntry[]>
   const [savedOrders, setSavedOrders] = useState<SavedOrder[]>([]);
   const [calendarData, setCalendarData] = useState<CalendarEntry[]>([]);
 
@@ -35,37 +32,21 @@ export default function CapacityPlanner() {
     styleName: "",
     category: "T-Shirt" as CategoryKey,
     totalUnits: 0,
+    dueDate: "",
   });
 
-  // 2. 逻辑：计算该订单在各工序需要的“天数”
-  const analysis = useMemo(() => {
-    const spec = apparelSpecs.categories[order.category];
-    if (!spec || order.totalUnits <= 0) return null;
-
-    const limits = spec.process_limits;
-    const cutDays = Math.ceil(order.totalUnits / limits.Cut);
-    const sewDays = Math.ceil(order.totalUnits / limits.Sew);
-    const finishDays = Math.ceil(order.totalUnits / limits.Finish);
-    const packDays = Math.ceil(order.totalUnits / limits.Pack);
-
-    const daysRequired = Math.max(cutDays, sewDays, finishDays, packDays);
-
-    return { cutDays, sewDays, finishDays, packDays, daysRequired };
-  }, [order.category, order.totalUnits]);
-
-  // 3. 获取数据：刷新订单列表与日历看板
+  // 获取数据
   const fetchData = async () => {
     try {
+      const t = Date.now();
       const [orderRes, calendarRes] = await Promise.all([
-        fetch("/api/schedule"),
-        fetch("/api/calendar"),
+        fetch(`/api/schedule?t=${t}`, { cache: "no-store" }),
+        fetch(`/api/calendar?t=${t}`, { cache: "no-store" }),
       ]);
-
-      const ordersData = await orderRes.json();
-      const calendarDataRaw = await calendarRes.json();
-
-      setSavedOrders(Array.isArray(ordersData) ? ordersData : []);
-      setCalendarData(Array.isArray(calendarDataRaw) ? calendarDataRaw : []);
+      const orders = await orderRes.json();
+      const calendar = await calendarRes.json();
+      setSavedOrders(Array.isArray(orders) ? orders : []);
+      setCalendarData(Array.isArray(calendar) ? calendar : []);
     } catch (err) {
       console.error("Fetch error:", err);
     }
@@ -75,28 +56,32 @@ export default function CapacityPlanner() {
     fetchData();
   }, []);
 
-  // 4. 提交订单
   const handleSaveOrder = async () => {
-    if (!order.styleName || !analysis)
-      return alert("Please complete order details");
+    if (!order.styleName || order.totalUnits <= 0)
+      return alert("Please fill all details");
 
     setLoading(true);
     try {
       const res = await fetch("/api/schedule", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...order, analysis }),
+        body: JSON.stringify(order),
       });
 
       if (res.ok) {
-        setOrder({ styleName: "", category: "T-Shirt", totalUnits: 0 });
-        await fetchData(); // 关键：保存后立即刷新日历，显示“填坑”效果
+        setOrder({
+          styleName: "",
+          category: "T-Shirt",
+          totalUnits: 0,
+          dueDate: "",
+        });
+        await fetchData();
       } else {
-        const err = await res.json();
-        alert(`Error: ${err.error}`);
+        const error = await res.json();
+        alert(error.error || "Scheduling failed");
       }
     } catch (err) {
-      alert("Scheduling failed");
+      alert("Network error");
     } finally {
       setLoading(false);
     }
@@ -105,48 +90,44 @@ export default function CapacityPlanner() {
   return (
     <div className="min-h-screen bg-slate-50 p-4 lg:p-8 font-sans text-slate-900">
       <div className="max-w-7xl mx-auto space-y-8">
-        <header className="flex justify-between items-end border-b border-slate-200 pb-4">
+        <header className="flex justify-between items-end border-b pb-4">
           <div>
-            <h1 className="text-3xl font-black tracking-tight text-slate-900">
-              SMART FACTORY
+            <h1 className="text-3xl font-black tracking-tight">
+              SMART FACTORY <span className="text-indigo-600">APS</span>
             </h1>
             <p className="text-slate-500 font-medium">
-              Automated Capacity & Scheduling Engine
+              Sequential Waterfall Capacity Engine
             </p>
           </div>
-          <div className="text-right">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-              System Status
-            </span>
-            <div className="flex items-center gap-2 text-green-600 font-bold text-sm">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
-              </span>
-              FACTORY LIVE
+          <div className="bg-white px-4 py-2 rounded-xl border border-slate-200 shadow-sm">
+            <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+              Logic
+            </div>
+            <div className="text-xs font-bold text-indigo-600">
+              Step-by-Step Flow
             </div>
           </div>
         </header>
 
         <div className="grid grid-cols-12 gap-8">
-          {/* 左侧：录入与分析 */}
-          <div className="col-span-12 lg:col-span-4 space-y-6">
-            <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
-              <h2 className="text-base font-bold mb-5 flex items-center gap-2">
-                <span className="bg-slate-900 text-white w-5 h-5 flex items-center justify-center rounded text-[10px]">
-                  01
+          {/* 01. 订单录入 */}
+          <div className="col-span-12 lg:col-span-4">
+            <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 sticky top-8">
+              <h2 className="text-sm font-bold mb-6 flex items-center gap-2">
+                <span className="bg-slate-900 text-white w-5 h-5 flex items-center justify-center rounded-full text-[10px]">
+                  1
                 </span>
-                Order Entry
+                Order Parameters
               </h2>
-              <div className="space-y-4">
+              <div className="space-y-5">
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
                     Style Name
                   </label>
                   <input
                     type="text"
-                    className="w-full border-2 border-slate-100 p-3 rounded-xl mt-1 focus:border-indigo-500 outline-none transition-all text-sm"
-                    placeholder="e.g. Summer Polo 2024"
+                    className="w-full border-2 border-slate-100 p-3 rounded-2xl mt-1 focus:border-indigo-500 outline-none transition-all text-sm font-medium"
+                    placeholder="PO #99201..."
                     value={order.styleName}
                     onChange={(e) =>
                       setOrder({ ...order, styleName: e.target.value })
@@ -155,11 +136,11 @@ export default function CapacityPlanner() {
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      Category
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                      Type
                     </label>
                     <select
-                      className="w-full border-2 border-slate-100 p-3 rounded-xl mt-1 outline-none text-sm bg-white"
+                      className="w-full border-2 border-slate-100 p-3 rounded-2xl mt-1 text-sm bg-white font-medium"
                       value={order.category}
                       onChange={(e) =>
                         setOrder({
@@ -176,12 +157,12 @@ export default function CapacityPlanner() {
                     </select>
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      Qty (Units)
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                      Qty
                     </label>
                     <input
                       type="number"
-                      className="w-full border-2 border-slate-100 p-3 rounded-xl mt-1 outline-none text-sm"
+                      className="w-full border-2 border-slate-100 p-3 rounded-2xl mt-1 text-sm font-medium"
                       placeholder="0"
                       value={order.totalUnits || ""}
                       onChange={(e) =>
@@ -193,127 +174,129 @@ export default function CapacityPlanner() {
                     />
                   </div>
                 </div>
-              </div>
-            </div>
-
-            {analysis && (
-              <div className="bg-indigo-600 text-white p-6 rounded-2xl shadow-xl shadow-indigo-100">
-                <h2 className="text-[10px] font-bold opacity-70 uppercase tracking-widest mb-4">
-                  Technical Impact (Days)
-                </h2>
-                <div className="grid grid-cols-2 gap-3 mb-6">
-                  {[
-                    { l: "Cut", v: analysis.cutDays },
-                    { l: "Sew", v: analysis.sewDays },
-                    { l: "Finish", v: analysis.finishDays },
-                    { l: "Pack", v: analysis.packDays },
-                  ].map((item) => (
-                    <div
-                      key={item.l}
-                      className="bg-white/10 p-3 rounded-xl border border-white/5"
-                    >
-                      <p className="text-[9px] opacity-60 uppercase font-bold">
-                        {item.l}
-                      </p>
-                      <p className="text-xl font-black">{item.v}d</p>
-                    </div>
-                  ))}
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                    Deadline
+                  </label>
+                  <input
+                    type="date"
+                    className="w-full border-2 border-slate-100 p-3 rounded-2xl mt-1 text-sm font-medium"
+                    value={order.dueDate}
+                    onChange={(e) =>
+                      setOrder({ ...order, dueDate: e.target.value })
+                    }
+                  />
                 </div>
                 <button
                   onClick={handleSaveOrder}
                   disabled={loading}
-                  className="w-full bg-yellow-400 text-indigo-900 font-black py-4 rounded-xl hover:bg-white transition-all shadow-lg active:scale-95 disabled:opacity-50 uppercase text-xs tracking-widest"
+                  className="w-full bg-slate-900 text-white font-bold py-4 rounded-2xl hover:bg-indigo-600 transition-all shadow-xl active:scale-95 disabled:opacity-50 text-xs uppercase tracking-widest"
                 >
-                  {loading ? "CALCULATING VACANCY..." : "Confirm & Schedule"}
+                  {loading
+                    ? "Calculating Flow..."
+                    : "Calculate & Push to Shopfloor"}
                 </button>
               </div>
-            )}
+            </div>
           </div>
 
-          {/* 右侧：列表 */}
-          <div className="col-span-12 lg:col-span-8 bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
-            <h2 className="text-base font-bold mb-5 flex items-center gap-2">
-              <span className="bg-slate-900 text-white w-5 h-5 flex items-center justify-center rounded text-[10px]">
-                02
-              </span>
-              Production Log
+          {/* 02. 生产清单 */}
+          <div className="col-span-12 lg:col-span-8 bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
+            <h2 className="text-sm font-bold mb-6 text-slate-400 uppercase tracking-widest">
+              Production Sequence
             </h2>
-            <div className="overflow-hidden rounded-xl border border-slate-100">
-              <table className="w-full text-left">
-                <thead className="bg-slate-50 text-slate-400 text-[10px] uppercase font-black">
-                  <tr>
-                    <th className="px-5 py-4">Style</th>
-                    <th className="px-5 py-4">Timeline</th>
-                    <th className="px-5 py-4 text-center">
-                      Man-Days [C/S/F/P]
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {savedOrders.map((item) => (
-                    <tr
-                      key={item.id}
-                      className="hover:bg-slate-50/80 transition-colors"
-                    >
-                      <td className="px-5 py-4 font-bold text-slate-700 text-sm">
+            <div className="space-y-4">
+              {savedOrders.length === 0 && (
+                <div className="py-12 text-center text-slate-300 italic text-sm">
+                  No orders in queue
+                </div>
+              )}
+              {savedOrders.map((item) => {
+                const isOverdue =
+                  item.due_date &&
+                  new Date(item.end_date) > new Date(item.due_date);
+                return (
+                  <div
+                    key={item.id}
+                    className="group border border-slate-100 hover:border-indigo-100 p-4 rounded-2xl flex flex-col sm:flex-row justify-between items-center transition-all bg-white hover:shadow-md"
+                  >
+                    <div className="space-y-1">
+                      <div className="font-black text-slate-800">
                         {item.style_name}
-                      </td>
-                      <td className="px-5 py-4 text-[11px] font-bold text-slate-500">
-                        <span className="text-indigo-600 bg-indigo-50 px-2 py-1 rounded">
+                      </div>
+                      <div className="text-[10px] flex items-center gap-2">
+                        <span className="bg-slate-100 px-2 py-0.5 rounded uppercase font-bold text-slate-500">
+                          {item.category}
+                        </span>
+                        <span className="font-bold text-indigo-600">
+                          {item.total_units} units
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end">
+                      <div className="text-[11px] font-bold">
+                        <span className="text-slate-400">
                           {item.start_date}
                         </span>
-                        <span className="mx-2 text-slate-300">→</span>
-                        <span>{item.end_date}</span>
-                      </td>
-                      <td className="px-5 py-4 text-center">
-                        <span className="font-mono text-[10px] font-bold bg-slate-100 text-slate-500 px-3 py-1 rounded-full">
-                          {item.cut_man_days} / {item.sew_man_days} /{" "}
-                          {item.finish_man_days} / {item.pack_man_days}
+                        <span className="mx-2 text-indigo-300">→</span>
+                        <span
+                          className={
+                            isOverdue
+                              ? "text-red-500 underline decoration-2"
+                              : "text-slate-800"
+                          }
+                        >
+                          {item.end_date}
                         </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </div>
+                      {item.due_date && (
+                        <div
+                          className={`text-[9px] font-black uppercase mt-1 px-2 py-0.5 rounded ${isOverdue ? "bg-red-50 text-red-500" : "bg-green-50 text-green-600"}`}
+                        >
+                          {isOverdue
+                            ? "⚠️ Delivery Risk"
+                            : `Due: ${item.due_date}`}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
 
-        {/* 底部：4周可视化 */}
-        <section className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
-            <h2 className="text-xl font-black text-slate-900 flex items-center gap-3">
-              <span className="bg-indigo-100 text-indigo-600 p-2 rounded-lg">
-                <svg
-                  className="w-5 h-5"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                  ></path>
-                </svg>
-              </span>
-              4-Week Capacity Matrix
-            </h2>
-            <div className="flex gap-4 text-[10px] font-black uppercase tracking-widest text-slate-400">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 bg-red-500 rounded-sm"></span> Occupied
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 bg-slate-100 rounded-sm"></span>{" "}
-                Available
-              </div>
+        {/* 03. 产能负荷热力图 */}
+        <section className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-10">
+            <div>
+              <h2 className="text-xl font-black text-slate-900">
+                4-Week Workload Matrix
+              </h2>
+              <p className="text-xs text-slate-400 font-medium">
+                Departmental Daily Capacity Consumption
+              </p>
+            </div>
+            {/* 颜色说明 */}
+            <div className="flex gap-4">
+              {[
+                { l: "Idle", c: "bg-slate-50" },
+                { l: "Optimal", c: "bg-blue-200" },
+                { l: "Heavy", c: "bg-yellow-300" },
+                { l: "Critical", c: "bg-red-500" },
+              ].map((status) => (
+                <div key={status.l} className="flex items-center gap-1.5">
+                  <div className={`w-3 h-3 rounded-sm ${status.c}`}></div>
+                  <span className="text-[9px] font-black uppercase text-slate-400">
+                    {status.l}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
 
-          <div className="overflow-x-auto pb-4 custom-scrollbar">
-            <div className="inline-grid grid-cols-[100px_repeat(28,_minmax(30px,_1fr))] gap-2 min-w-[1000px]">
-              {/* Timeline Header */}
+          <div className="overflow-x-auto pb-6">
+            <div className="inline-grid grid-cols-[120px_repeat(28,_minmax(40px,_1fr))] gap-2">
               <div className=""></div>
               {Array.from({ length: 28 }).map((_, i) => {
                 const d = new Date();
@@ -321,20 +304,21 @@ export default function CapacityPlanner() {
                 return (
                   <div
                     key={i}
-                    className="text-[9px] text-slate-400 font-bold text-center border-b border-slate-50 pb-2 flex flex-col uppercase"
+                    className="text-[9px] text-slate-400 font-bold text-center flex flex-col pb-2"
                   >
-                    <span>
+                    <span className="opacity-50 tracking-tighter">
                       {d.toLocaleString("en", { weekday: "short" }).charAt(0)}
                     </span>
-                    <span className="text-slate-900">{d.getDate()}</span>
+                    <span className="text-slate-800 text-xs">
+                      {d.getDate()}
+                    </span>
                   </div>
                 );
               })}
 
-              {/* Grid Rows */}
               {["Cut", "Sew", "Finish", "Pack"].map((dept) => (
                 <React.Fragment key={dept}>
-                  <div className="flex items-center text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                  <div className="flex items-center text-[11px] font-black text-slate-500 uppercase pr-4">
                     {dept}
                   </div>
                   {Array.from({ length: 28 }).map((_, i) => {
@@ -342,24 +326,50 @@ export default function CapacityPlanner() {
                     d.setDate(d.getDate() + i);
                     const dateStr = d.toISOString().split("T")[0];
 
-                    const isOccupied = calendarData.find(
-                      (item) =>
-                        item.dept_name === dept && item.occupy_date === dateStr,
+                    // 计算这一天该部门的总负载
+                    const dayEntries = calendarData.filter(
+                      (c) => c.dept_name === dept && c.occupy_date === dateStr,
                     );
+                    const totalOccupied = dayEntries.reduce(
+                      (sum, ent) => sum + ent.occupied_units,
+                      0,
+                    );
+                    // 假设每日产能为 1000 (或者从后端获取动态值)
+                    const capacity = 1000;
+                    const ratio = totalOccupied / capacity;
+
+                    let colorClass = "bg-slate-50";
+                    if (ratio > 0) colorClass = "bg-blue-200";
+                    if (ratio > 0.4) colorClass = "bg-yellow-300";
+                    if (ratio > 0.8) colorClass = "bg-red-500";
 
                     return (
                       <div
                         key={dateStr}
-                        className={`group relative h-12 rounded-lg transition-all duration-300 shadow-sm ${
-                          isOccupied
-                            ? "bg-red-500 scale-95 shadow-red-100"
-                            : "bg-slate-50 hover:bg-slate-100"
-                        }`}
+                        className={`group relative h-14 rounded-xl transition-all duration-300 ${colorClass}`}
                       >
-                        {isOccupied && (
-                          <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block z-30 bg-slate-900 text-white text-[9px] font-bold py-1.5 px-3 rounded-md whitespace-nowrap shadow-2xl">
-                            STYLE: {isOccupied.style_name}
-                            <div className="absolute top-full left-1/2 -translate-x-1/2 w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-t-[4px] border-t-slate-900"></div>
+                        {totalOccupied > 0 && (
+                          <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block z-50 bg-slate-900 text-white p-3 rounded-xl shadow-2xl min-w-[150px]">
+                            <div className="text-[10px] font-black border-b border-white/20 pb-1 mb-2 uppercase">
+                              {dept} @ {dateStr}
+                            </div>
+                            {dayEntries.map((e, idx) => (
+                              <div
+                                key={idx}
+                                className="flex justify-between text-[10px] py-0.5"
+                              >
+                                <span className="opacity-70">
+                                  {e.style_name}
+                                </span>
+                                <span className="font-mono">
+                                  {e.occupied_units}u
+                                </span>
+                              </div>
+                            ))}
+                            <div className="mt-2 pt-1 border-t border-white/20 text-[10px] flex justify-between font-bold">
+                              <span>LOAD:</span>
+                              <span>{Math.round(ratio * 100)}%</span>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -374,6 +384,3 @@ export default function CapacityPlanner() {
     </div>
   );
 }
-
-// 别忘了在文件顶部引入 React 以使用 Fragment
-import React from "react";
